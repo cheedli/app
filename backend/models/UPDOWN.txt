@@ -1,0 +1,102 @@
+What I'm giving you
+
+One pickle file (xgboost_models.pkl) containing trained models for 8 BVMT stocks. Each stock has 3 models inside:
+
+? Price model - predicts tomorrow's closing price (XGBoost regressor)
+? Direction model - predicts UP or DOWN with confidence % (XGBoost classifier)
+? Liquidity model - predicts high/low volume probability (Random Forest classifier)
+
+How to use it
+
+python
+
+? import pickle
+? import pandas as pd
+? import numpy as np
+? 
+? # Load once at server startup
+? with open('xgboost_models.pkl', 'rb') as f:
+? models = pickle.load(f)
+? 
+? # What's inside
+? print(models.keys())
+? # ? dict_keys(['AMEN BANK', 'ATTIJARI BANK', 'DELICE HOLDING', 'ICF', 'BIAT', 'SMART TUNISIE', 'CITY CARS', 'UIB'])
+? 
+? # Each stock contains:
+? models['ICF'].keys()
+? # ? 'price_model', 'direction_model', 'liquidity_model',
+? #	'feature_columns', 'vol_median', 'last_price', 'last_date'
+? ```
+? 
+? ### Dependencies needed
+? ```
+? pip install xgboost scikit-learn pandas numpy
+? ```
+? 
+? No tensorflow needed. No prophet needed. Just those 4.
+? 
+? ### The predict_stock() function
+? 
+? This function is defined in the notebook. Copy it into your backend. It takes a ticker name
++ the raw market DataFrame, and returns a table with J+1 to J+5 predictions.
+
+? 
+? The function needs the raw BVMT data loaded as a DataFrame (same format as the CSVs: columns `SEANCE`, `VALEUR`, `CLOTURE`, `QUANTITE_NEGOCIEE`,
+`GROUPE`, etc., semicolon-separated).
+? 
+? ### API endpoints you should expose
+? 
+? For the dashboard (Module 4), you'll need these:
+? ```
+? GET /api/forecast/{ticker}
+? ? Returns: J+1 to J+5 price, direction, confidence, liquidity, signal
+? 
+? GET /api/universe
+? ? Returns: list of 8 supported tickers with metadata
+? 
+? GET /api/performance/{ticker}
+? ? Returns: model metrics (MAPE, R², directional accuracy) from tournament_leaderboard.csv
+? 
+? GET /api/backtest/{ticker}
+
+? Returns: trading simulation results from backtest_results.csv
+
+What each output field means
+
+
+FieldTypeMeaning
+Prix_Prevu
+float
+Predicted closing price in TND
+Direction
+"UP" / "DOWN"
+Will stock go up or down tomorrow
+Confiance
+string "73.2%"
+How confident the model is
+Prob_Liquidite_E levee
+string "95.0%"
+Chance of high trading volume
+
+Signal"ACHAT" /
+"CONSERVER"Buy if UP + confidence > 55%, else hold
+IC_95_Bas /
+IC_95_Haut
+float
+95% confidence interval bounds
+
+Key numbers for the dashboard "About" page
+
+? Models tested: 5 (Naive, RF, XGBoost, Prophet, LSTM)
+? Winner: XGBoost
+? Directional accuracy: 74% average (range: 65-84%)
+? Validated: 5-fold walk-forward, Wilcoxon p=0.004
+? Stocks supported: 8 main-market BVMT stocks
+
+One important note
+
+The predict_stock() function calls engineer_features() internally - it needs the raw historical data to compute moving averages, RSI, etc. before making a prediction. So your backend needs to either:
+
+? Option A: Load the 4 CSV files at startup and keep them in memory
+? Option B: Store the data in a database and query it when predictions are requested
+? 

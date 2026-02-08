@@ -1,0 +1,319 @@
+BVMT Anomaly Detection - Backend Integration (SIMPLE VERSION)
+?? Files You Need (ONLY 2 FILES)
+? models/
+? +-- random_forest_model.pkl # The ML model (5-10 MB)
+? +-- scaler.pkl	# Feature preprocessor (few KB)
+
+
+
+That's it. Ignore the other .pkl files.
+
+
+
+?? Quick Start
+1. Install Dependencies
+
+? pip install pandas numpy scikit-learn joblib
+
+
+
+2. Load Model
+
+? import joblib
+? import pandas as pd
+? import numpy as np
+? 
+? # Load model and scaler
+? model_info = joblib.load('models/random_forest_model.pkl')
+? scaler_info = joblib.load('models/scaler.pkl')
+? 
+? rf_model = model_info['model']
+? scaler = scaler_info['scaler']
+? feature_cols = model_info['feature_names']
+? 
+? print(f"? Model loaded - F1 Score: {model_info['f1_score']:.4f}")
+
+
+
+?? Input Data Format
+CSV with these columns:
+
+? SEANCE, GROUPE, CODE, VALEUR, OUVERTURE, CLOTURE,
+? PLUS_BAS, PLUS_HAUT, QUANTITE_NEGOCIEE, NB_TRANSACTION, CAPITAUX
+
+
+
+Example:
+
+? SEANCE,GROUPE,CODE,VALEUR,OUVERTURE,CLOTURE,PLUS_BAS,PLUS_HAU T,QUANTITE_NEGOCIEE,NB_TRANSACTION,CAPITAUX
+? 03/01/2025,11,TN0001100254,SFBT,11.60,11.53,11.52,11.78,16304,77,189142.77
+
+
+
+
+
+?? Feature Engineering (CRITICAL)
+Copy this function exactly:
+
+? def engineer_features(df):
+? """
+? Transform raw data into ML features
+? MUST be applied before prediction
+? """
+? df = df.copy()
+? df['TICKER'] = df['VALEUR'].str.strip()
+? 
+? # Basic features
+? 	df['PRICE_CHANGE_PCT'] = ((df['CLOTURE'] - df['OUVERTURE']) / df['OUVERTURE'] * 100).fillna(0)
+? df['INTRADAY_RANGE'] = df['PLUS_HAUT'] - df['PLUS_BAS']
+? df['VOLATILITY_PCT'] = (df['INTRADAY_RANGE'] / df['CLOTURE'] * 100).fillna(0)
+? 
+? # Rolling statistics (20-day window)
+? df['VOLUME_MA_20'] = df.groupby('TICKER')['QUANTITE_NEGOCIEE'].transform(
+? lambda x: x.rolling(20, min_periods=5).mean()
+? )
+? df['VOLUME_STD_20'] = df.groupby('TICKER')['QUANTITE_NEGOCIEE'].transform(
+
+? lambda x: x.rolling(20, min_periods=5).std()
+? )
+? 	df['VOLUME_Z_SCORE'] = (df['QUANTITE_NEGOCIEE'] - df['VOLUME_MA_20']) / (df['VOLUME_STD_20'] + 1e-6)
+? 
+? df['PRICE_MA_20'] = df.groupby('TICKER')['CLOTURE'].transform(
+? lambda x: x.rolling(20, min_periods=5).mean()
+? )
+? df['PRICE_STD_20'] = df.groupby('TICKER')['CLOTURE'].transform(
+? lambda x: x.rolling(20, min_periods=5).std()
+? )
+? df['PRICE_Z_SCORE'] = (df['CLOTURE'] - df['PRICE_MA_20']) / (df['PRICE_STD_20']
++ 1e-6)
+? 
+? df['VOLATILITY_MA_20'] = df.groupby('TICKER')['VOLATILITY_PCT'].transform(
+? lambda x: x.rolling(20, min_periods=5).mean()
+? )
+? 
+? # Transaction features
+? 	df['AVG_TRADE_SIZE'] = df['QUANTITE_NEGOCIEE'] / (df['NB_TRANSACTION'] + 1)
+? 	df['CAPITAUX_PER_TRANSACTION'] = df['CAPITAUX'] / (df['NB_TRANSACTION'] + 1)
+? 
+? # Momentum features
+? df['PRICE_MOMENTUM_5'] = df.groupby('TICKER')['CLOTURE'].transform(
+? lambda x: x.pct_change(5) * 100
+? )
+? df['VOLUME_MOMENTUM_5'] =
+df.groupby('TICKER')['QUANTITE_NEGOCIEE'].transform(
+? lambda x: x.pct_change(5) * 100
+? )
+? 
+? return df
+
+
+
+
+
+?? Prediction Function (SIMPLE)
+? def predict_anomalies(df, rf_model, scaler, feature_cols):
+? """
+? Detect anomalies using Random Forest model
+
+? 
+? Returns: DataFrame with 'IS_ANOMALY' column (0 or 1)
+? """
+? # Engineer features
+? df = engineer_features(df)
+? 
+? # Extract ML features
+? X = df[feature_cols].fillna(0).replace([np.inf, -np.inf], 0)
+? 
+? # Scale and predict
+? X_scaled = scaler.transform(X)
+? df['IS_ANOMALY'] = rf_model.predict(X_scaled)
+? df['ANOMALY_PROBABILITY'] = rf_model.predict_proba(X_scaled)[:, 1]
+? 
+? return df
+
+
+
+
+
+?? REST API (Flask)
+? from flask import Flask, request, jsonify
+? import pandas as pd
+? import joblib
+? 
+? app = Flask( name )
+? 
+? # Load models on startup
+? print("Loading model...")
+? model_info = joblib.load('models/random_forest_model.pkl')
+? scaler_info = joblib.load('models/scaler.pkl')
+? 
+? rf_model = model_info['model']
+? scaler = scaler_info['scaler']
+? feature_cols = model_info['feature_names']
+? print("? Model loaded")
+? 
+? @app.route('/api/detect-anomalies', methods=['POST'])
+? def detect_anomalies():
+? """
+? Detect anomalies in trading data
+? 
+? Input: CSV file or JSON
+
+? Output: JSON with anomaly predictions
+? """
+? try:
+? # Parse input
+? if request.files.get('file'):
+? df = pd.read_csv(request.files['file'], sep=';')
+? elif request.json:
+? df = pd.DataFrame(request.json)
+? else:
+? return jsonify({'error': 'No data provided'}), 400
+? 
+? df.columns = df.columns.str.strip()
+? 
+? # Predict
+? result = predict_anomalies(df, rf_model, scaler, feature_cols)
+? 
+? # Filter anomalies
+? anomalies = result[result['IS_ANOMALY'] == 1]
+? 
+? return jsonify({
+? 'total_records': len(result),
+? 'anomalies_detected': len(anomalies),
+? 'anomaly_rate': f"{len(anomalies)/len(result)*100:.2f}%",
+? 'anomalies': anomalies[[
+? 'SEANCE', 'VALEUR', 'CLOTURE', 'QUANTITE_NEGOCIEE',
+? 'ANOMALY_PROBABILITY'
+? ]].to_dict('records')
+? })
+? 
+? except Exception as e:
+? return jsonify({'error': str(e)}), 500
+? 
+? @app.route('/api/health', methods=['GET'])
+? def health():
+? return jsonify({
+? 'status': 'healthy',
+? 'model_precision': model_info['precision'],
+? 'model_recall': model_info['recall'],
+? 'model_f1': model_info['f1_score']
+? })
+? 
+? if  name	== ' main ':
+? app.run(debug=True, port=5000)
+
+
+
+
+?? API Usage
+cURL
+
+? curl -X POST http://localhost:5000/api/detect-anomalies \
+? -F "file=@trading_data.csv"
+
+
+
+Python
+
+? import requests
+? 
+? with open('trading_data.csv', 'rb') as f:
+? response = requests.post(
+? 'http://localhost:5000/api/detect-anomalies',
+? files={'file': f}
+? )
+? 
+? result = response.json()
+? print(f"Anomalies: {result['anomalies_detected']}")
+
+
+
+JavaScript
+
+? const formData = new FormData();
+? formData.append('file', fileInput.files[0]);
+? 
+? fetch('http://localhost:5000/api/detect-anomalies', {
+? method: 'POST',
+? body: formData
+? })
+? .then(res => res.json())
+? .then(data => console.log('Anomalies:', data.anomalies_detected));
+
+
+
+
+
+?? Response Format
+? {
+? "total_records": 1000,
+? "anomalies_detected": 150,
+? "anomaly_rate": "15.00%",
+? "anomalies": [
+? {
+? "SEANCE": "31/12/2025",
+? "VALEUR": "TUNISAIR",
+? "CLOTURE": 0.34,
+? "QUANTITE_NEGOCIEE": 1000,
+? "ANOMALY_PROBABILITY": 0.95
+? }
+? ]
+? }
+
+
+
+
+
+? Performance
+? Precision: 99.81%
+? Recall: 99.95%
+? F1-Score: 99.88%
+? Processing: ~100-500ms per 1000 records
+
+
+
+?? Security Tips
+? MAX_FILE_SIZE = 10 * 1024 * 1024 # 10 MB
+? 
+? @app.before_request
+? def limit_file_size():
+? if request.content_length > MAX_FILE_SIZE:
+? return jsonify({'error': 'File too large'}), 413
+
+
+
+
+
+?? Test It
+? # Test with sample data
+? sample = pd.DataFrame({
+? 'SEANCE': ['03/01/2025'],
+? 'GROUPE': [11],
+? 'CODE': ['TN0001100254'],
+? 'VALEUR': ['SFBT'],
+? 'OUVERTURE': [11.60],
+? 'CLOTURE': [11.53],
+? 'PLUS_BAS': [11.52],
+? 'PLUS_HAUT': [11.78],
+? 'QUANTITE_NEGOCIEE': [16304],
+? 'NB_TRANSACTION': [77],
+? 'CAPITAUX': [189142.77]
+? })
+? 
+? result = predict_anomalies(sample, rf_model, scaler, feature_cols)
+? print(result[['VALEUR', 'IS_ANOMALY', 'ANOMALY_PROBABILITY']])
+
+
+
+
+
+?? Summary
+What backend dev needs:
+
+1. random_forest_model.pkl + scaler.pkl (2 files)
+2. Feature engineering function (copy-paste)
+3. Prediction function (copy-paste)
+4. Flask API example (optional)
+
+That's it!
